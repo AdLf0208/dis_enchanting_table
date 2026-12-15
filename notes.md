@@ -13,7 +13,10 @@ repo has **no 1.21.1 branch or tag**, see `FINDINGS.md`); the Rust is a
 clean-room rewrite and the jar was not decompiled. Local-only until publishing
 is approved (ARCHITECTURE.md §8).
 
-> **Current state: version 0.2.0, one flat SDK `.hmod`** (mod API 0.2, 2026-11-18).
+> **Current state: version 0.2.2, one flat SDK `.hmod`** (mod API 0.2) — re-cut at Horizon
+> `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` on 2026-12-15 (see
+> [`## Recut to 7ec3f5b (0.2.2)`](#recut-to-7ec3f5b-022-2026-12-15) at the end of this file);
+> the 0.2.0 migration below (2026-11-18) is the format history.
 > [`## Migration to the SDK format`](#migration-to-the-sdk-format-version-020-2026-11-18)
 > is the current shape — file map, helper→hook table, measured ladder and the traps.
 > The `.hnmod` sections below (the AE2 embedded-content half, the staged
@@ -430,6 +433,20 @@ PASS: the table dis-enchants a sharpness-3 sword onto a book for exactly 25 poin
 E2E EXIT:0
 ```
 
+## Review fixes (2026-11-18) — registry review #1248
+
+| Finding | Fix | Test / proof |
+|---|---|---|
+| `src/table.rs:313` — the deferred charge recorded the plan but neither the input identity nor the dimension, so a changed input could receive the old item's enchantments while the original stayed intact | `PendingTake` now carries the click's dimension and an `InputIdentity` (item id + enchantment list); `run_charges` resolves the recorded level, and `finish` re-checks the table block, the level's table and the input identity before committing, refunding on any mismatch | `table::tests::a_deferred_take_is_bound_to_the_input_it_saw`; the e2e changes the input between the click and the charged tick and asserts nothing is produced or charged |
+| `src/lib.rs:80` — a non-operator could read any loaded table by coordinates | `info` is registered with `Command::op(usage, 2)` | `tests::the_readout_is_operator_only` |
+
+**Ladder:** 26 tests, clippy `-D warnings` 0, `fmt --check` clean, two builds byte-identical,
+`check` and `fits` exit 0; `launcher-game.sh run disenchanting_table` → `PASS` + `E2E EXIT:0`,
+`GAME=$CONTROL_GAME` → `EXIT:1` (`../_shared/evidence/disenchanting_table-e2e/`).
+
+Package 0.2.1: **55,345 B**, SHA-256 `7ff3de30ee854f79d9ddbd501d3f68dacac0ac6219684b470c094340ed2e9323`;
+a second build is byte-identical (`cmp`), `check` and `fits` exit 0.
+
 ## Verification (the 0.1.0 `.hnmod` ladder — historical, superseded by the migration section)
 
 Pin **`1d63e0a5a37a7a708eb0b32b49bf0dfeb28ed8a9`**, horizon-mixins
@@ -540,7 +557,7 @@ performs the machine's work), not a plain data block and not a deep
 entity/renderer port. Licence **Unlicense → rank 0**; publishable with the
 maintainer's approval, local-only until then.
 
-Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-port
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
 
 ## Review repairs (PR #545)
 
@@ -571,3 +588,112 @@ Skills: superpowers/using-superpowers,brainstorming,writing-plans,test-driven-de
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test --locked --offline`: clean, 18 passed; the embedded run (`python3 tools/horizon.py test --horizon ports/_shared/pins/horizon-1d63e0a`) is 18 passed, 0 failed (`target/horizon-test.log`).
 - `build-slot.sh e2e --job … --port ports/disenchanting_table -- tools/e2e.sh`: PASS, log `ports/_shared/evidence/disenchanting_table/e2e-repair.log` ends `EXIT:0` (`check-e2e-logs.py disenchanting_table --strict` exit 0).
 - `python3 ports/tools/upstream_ready.py disenchanting_table` and `check-skills.py --notes ports/disenchanting_table`: exit 0.
+
+## Recut to 7ec3f5b (0.2.2, 2026-12-15)
+
+Recut-only slice: frozen 0.2.1 @`0b14f8acfd97fa2c750e42795249dcc981178ca4` re-cut at campaign pin
+Horizon `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` + mixins
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0` + launcher 0.2.109. **No behaviour change; `src/` untouched**
+(`runtime.rs` still SHA-256 `a43b472b3070fbe3a56334433515f1c548790f5105958f72aa163596e2797738`).
+
+**Changelog 0.2.2:** Re-cut at Horizon 7ec3f5b (launcher 0.2.109): manifest pin flip only, no
+behaviour change; the full existing in-game scenario is re-proven on the new bytes.
+
+### Repin audit verdicts (logged before any edit)
+
+Evidence: `ports/_shared/evidence/disenchanting_table/repin-7ec3f5b/repin-audit.log`. Measured
+against `ports/_shared/sdk/{0b14f8a,11cd443,7ec3f5b}/surface.json` (the slice crosses two retired
+pins: 0b14f8a built, 11cd443 never built for this port, 7ec3f5b target).
+
+- Section census 0b14f8a to 7ec3f5b: hooks 749 to 854, traits 215 to 244, handles 1,765 to 2,031,
+  functions 63 to 70, types 1,647 to 1,934, behaviours 2 to 3; **0 removals in every section**.
+- Frozen package `uses.json` (365 entries): **230 top-level entries present with identical hashes**
+  at 7ec3f5b and **135 member sub-entries present with identical member hashes** under their
+  parents. Changed parents are additive only: traits gain methods (0 removals, 0 surviving
+  signatures changed); parts gain hook memberships.
+- Enumerated breaking subset (`var/migration/repin-7ec3f5b.md` section 3), touched or not:
+  `entity_inside` (server to both) — not used; `living_breathe` (+[air, max]) — not used;
+  `server_list_ping` (+address, version 2) — not used; `Block.scaffolding_collision` and
+  `Block.attachment_direction` — new `type:Block` fields, neither used (0 uses entries, 0 src
+  hits); the block declaration is indirect only, `Block::new` handle hash identical;
+  `GeneralEntityCategory` variants — not used; `SceneBlock.light` — not used;
+  `SpecialModelPart.item_transform` — not used; `PoseOp.Rotate` — not used;
+  `DatapackValue`/`DatapackFieldKind` List/Object — not used. Also measured and cleared:
+  `type:Command` gains the `denied` field (used fields `usage`/`level` identical), and
+  `type:RegistrationContext` keeps its fields hash (wire_form manual to fields only).
+- Registry (GitLab API, project 89912220, `mods/disenchanting_table.toml` on main): owners
+  `["AdLf0208"]`, kind `native-mod`, versions `[0.2.1]` only — bump target **0.2.2 unused**;
+  this is an Update, not a first publication.
+
+### Adaptations (recorded deviations; no behaviour change)
+
+None in `src/`: runtime carry-over, verdict of the audit. Flips only:
+
+- `horizon-mod.toml`: version 0.2.1 to 0.2.2, `[native] horizon` 0b14f8a to 7ec3f5b (mixins unchanged).
+- `Cargo.toml`: version 0.2.1 to 0.2.2.
+- `tools/e2e.sh`: shared-ctl default pin `horizon-11cd443` to `horizon-7ec3f5b` (the launcher
+  export overrides CTL anyway).
+- Stale port-local `.horizon/sdk` (0b14f8a) deleted before the builds; the tool fetched 7ec3f5b.
+  After the materialising forwarded builds, the pulled-back `.horizon/sdk/api` was a skeleton
+  without manifests, so the unit step was first retried forwarded (failed TEST_EXIT:101 on the
+  missing manifest path, logged), the local seeded copy was materialised from
+  `ports/_shared/sdk/7ec3f5b/crates/`, and the forwarded re-issue then passed.
+
+### Package (before/after)
+
+- Before (frozen): **0.2.1, 55,345 B, SHA-256 `7ff3de30ee854f79d9ddbd501d3f68dacac0ac6219684b470c094340ed2e9323`**, 24 entries @0b14f8a.
+- After: **0.2.2, 55,397 B, SHA-256 `8c19145c6a1e16b9ee7c19222520dae243ea8a584fecbbbc5af26ce9e09e4a41`**, 24 entries @7ec3f5b. Rebuilt byte-identical x2 forwarded bare-tool (`cmp` clean); no `Cargo.lock` packed.
+
+### Coverage rows (unchanged behaviour, re-proven on new bytes)
+
+| family | verdict |
+|---|---|
+| table block places, block entity reads three empty slots | tested (e2e-pass L1: input/output none, ready=false) |
+| menu slots (input/book rules), ready + cost 25 readout | tested (L2: sword sharpness:3 + book, ready=true, cost=25) |
+| right-click dis-enchant, book spent, exactly 25 points (135 to 110) | tested (L3) |
+| output enchanted book taken through the menu | tested (L4: 1 held, output=none) |
+| control: unenchanted item refused | tested (L5: input=none, sword kept) |
+| control: no book, nothing lost | tested (L6: enchantment kept, output=none) |
+| control: 0 xp, nothing lost or charged | tested (L7: xp=0 kept) |
+| control: vanilla enchanting table untouched | tested (L8: screen=station) |
+| control game without the package (unknown ids) | tested (L0: Unknown item / Unknown block type, air, no table line) |
+| SELFTEST counterfactual | tested (FAIL EXIT:1, "SELFTEST: the sword was stripped, so the check is alive") |
+| carried recipe (`minecraft:enchanting_table`-adjacent table recipe), loot table, tags, screen cost text, hopper paths, config, automatic mode, sound/particles, GUI texture | not asserted in game (unchanged gaps below; recipe/loot/tags carried as data) |
+
+### Ladder (forwarded first per step; queue states named)
+
+Slot status at start: 5/5 local running, 7 waiting, no disenchanting_table orphan lease; compile
+steps forwarded (Tier R). Evidence `ports/_shared/evidence/disenchanting_table/repin-7ec3f5b/`
+(top-level `sdk-*.log` refreshed from the same runs).
+
+- unit forwarded: **26 passed**, TEST_EXIT:0 (`sdk-test-forwarded2.log`; first forwarded run
+  against the stale synced SDK also 26 passed).
+- clippy forwarded: CLIPPY_EXIT:0, 0 warnings; fmt forwarded: FMT_EXIT:0.
+- build x2 forwarded: BUILD_EXIT:0 both, byte-identical, new SHA above.
+- check forwarded: `0.2.2 (native-mod, format native-1/7ec3f5b.../e59da909..., for 26.3)`,
+  55,397 bytes, CHECK_EXIT:0; fits forwarded: full-hash `7ec3f5b made for`, FITS_EXIT:0.
+- Launcher: forwarded attempt logged exit 127 (relative-path class,
+  `launcher-forwarded.log`); scoped-local with
+  `HORIZON_LAUNCHER_OVERRIDE=ports/_shared/bin/launcher-pinbuilt-7ec3f5b/horizon-launcher`:
+  `native-7ec3f5b-93da526f696b` built, export `native-mods.json` mods=[disenchanting_table 0.2.2],
+  left_out=[] (`launcher-build.log`, LAUNCHER_BUILD_EXIT:0).
+- In-game: PASS leg scoped-local (offscreen script): control refusals parsed exact (Unknown item,
+  Unknown block type, block=minecraft:air, readout "Unknown or incomplete command"), every readout
+  parsed exact as in the leg table above, PASS + `E2E EXIT:0` (`e2e-pass.log`); SELFTEST=1 leg
+  FAIL + `E2E EXIT:1` (`e2e-selftest.log`).
+- `verify-sdk-package.py`: forwarded attempt logged (all package lines ok; skills line failed on
+  the remote relative-path check and the test-count line read the then-stale top-level log);
+  local re-run EXIT:0, 1/1 verified (`sdk-verify.log`: 26 passed, runtime byte-identical,
+  skills gate PASS).
+
+### Next slice
+
+**Server config file for the baked knobs, then automatic mode on top of it (gaps 1-2).** Gap line:
+"Slice boundary and gaps" items 1-2 (config file; automatic mode) and deviation 3 (config baked).
+Fits the `machines` tier's server half; the audit must first confirm the 7ec3f5b config surface
+(`register_configs`/`config_loading` hooks are present in the surface) can carry
+`experience_cost`, else `blocked(<symbol>)`. Concrete assertion: write `experience_cost = 30` into
+the mod's server config, reload/restart, assert the readout prints `cost=30` and a sharpness-3
+sword dis-enchant charges exactly 30 (135 to 105 points, parsed from the readout line); control
+with the default config charges exactly 25; `SELFTEST=1` expects the default 25 under the cost-30
+config and must FAIL EXIT:1.

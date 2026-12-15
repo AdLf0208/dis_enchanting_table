@@ -28,6 +28,12 @@ pub mod runtime;
 
 mod table;
 
+/// The readout's usage and operator level. It names a loaded table's slots and
+/// their enchantments at player-chosen coordinates, so it is a gamemaster tool
+/// (level 2), as `/data` is.
+const INFO_USAGE: &str = "disenchanting_table info <pos:block_pos>";
+const INFO_LEVEL: u8 = 2;
+
 #[derive(Default)]
 struct Mod {
     /// The takes the clicks queued and the points they already promised: the
@@ -75,9 +81,7 @@ impl Hooks for Mod {
     /// `/disenchanting_table info <x> <y> <z>`: the harness readout. Upstream
     /// has no command; the usage is the one the retired bundle registered.
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {
-        event
-            .commands
-            .push(Command::new("disenchanting_table info <pos:block_pos>"));
+        event.commands.push(Command::op(INFO_USAGE, INFO_LEVEL));
     }
 
     /// The readout body: the dispatcher resolves `<pos>`, so this only reads the
@@ -104,5 +108,18 @@ impl Hooks for Mod {
         let line = table::readout(host, pos, player);
         let _ = host.commands().feedback(Text::literal(line));
         Flow::Cancel
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_readout_is_operator_only() {
+        assert_eq!(INFO_LEVEL, 2);
+        let command = Command::op(INFO_USAGE, INFO_LEVEL);
+        assert_eq!(command.level, 2);
+        assert!(command.usage.starts_with("disenchanting_table info "));
     }
 }

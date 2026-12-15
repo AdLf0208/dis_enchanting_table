@@ -204,10 +204,44 @@ fn book_with(host: &dyn Host, moved: &[(String, u32)]) -> Option<ItemStack> {
 pub(crate) struct PendingTake {
     name: String,
     uuid: u128,
+    /// The dimension the click happened in: the charged tick must commit to that
+    /// table, not to a table at the same coordinates in whichever level the player
+    /// now stands in.
+    dimension: String,
     pos: [i32; 3],
     plan: Plan,
     moved: Vec<(String, u32)>,
+    /// What the input slot held when the plan was made.
+    input: InputIdentity,
     points: u32,
+}
+
+/// What the click saw in the input slot. The deferred take is bound to it: a hopper
+/// (or the player) can change the input between the click and the charged tick, and
+/// applying the old plan to the new item is how a book with the previous item's
+/// enchantments could be made while the original stayed intact.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InputIdentity {
+    item: String,
+    levels: Vec<(String, u32)>,
+}
+
+impl InputIdentity {
+    fn of(host: &dyn Host, stack: &ItemStack) -> Self {
+        let mut levels = levels_of(host, stack);
+        levels.sort();
+        Self {
+            item: stack.item().id(host),
+            levels,
+        }
+    }
+
+    /// Whether `item` with `levels` is the input this identity was taken from.
+    fn matches(&self, item: &str, levels: &[(String, u32)]) -> bool {
+        let mut levels = levels.to_vec();
+        levels.sort();
+        self.item == item && self.levels == levels
+    }
 }
 
 /// The takes a click queued and the points they already promised, by player:
@@ -289,6 +323,8 @@ pub(crate) fn disenchant(
         .map(|(id, level)| (id.as_str(), *level))
         .collect();
     let plan = plan_take(&input.item().id(&*host), &view)?;
+    // Bound now, so the charged tick can refuse if the slot changed in between.
+    let identity = InputIdentity::of(&*host, &input);
     let moved = match &plan {
         Plan::Whole { moved } | Plan::Split { moved, .. } => moved.clone(),
     };
@@ -313,9 +349,14 @@ pub(crate) fn disenchant(
             charges.queue(PendingTake {
                 name,
                 uuid: player.uuid(),
+                dimension: level
+                    .dimension()
+                    .id(&*host)
+                    .unwrap_or_else(|| host.dimension().to_owned()),
                 pos: click.pos,
                 plan,
                 moved,
+                input: identity,
                 points,
             });
             let _ = player.action_bar(host, Text::literal("Dis-enchanting costs 25 experience"));
@@ -327,15 +368,14 @@ pub(crate) fn disenchant(
             if !player.give_levels(host, -levels) {
                 return None;
             }
-            if !finish(host, level, click.pos, &plan, &moved) {
+            if !finish(host, level, click.pos, &plan, &moved, Some(&identity)) {
                 // The write did not happen: give the levels back.
                 let _ = player.give_levels(host, levels);
             }
             Some(InteractionResult::Consume)
         }
-        Charge::Nothing => {
-            finish(host, level, click.pos, &plan, &moved).then_some(InteractionResult::Consume)
-        }
+        Charge::Nothing => finish(host, level, click.pos, &plan, &moved, Some(&identity))
+            .then_some(InteractionResult::Consume),
     }
 }
 
@@ -348,8 +388,17 @@ fn finish(
     pos: [i32; 3],
     plan: &Plan,
     moved: &[(String, u32)],
+    expected: Option<&InputIdentity>,
 ) -> bool {
     host.transaction(|host, tx| -> Result<bool, ()> {
+        // The table itself must still be there: the block entity alone could be
+        // another block's, or the table could have been broken and replaced.
+        let Some(block) = level.block(&*host, pos) else {
+            return Ok(false);
+        };
+        if !crate::runtime::is_table(&block.id(&*host)) {
+            return Ok(false);
+        }
         let Some(entity) = host.block_entity(level, pos) else {
             return Ok(false);
         };
@@ -377,6 +426,14 @@ fn finish(
             return Ok(false);
         };
         let item = input.item().id(&*host);
+        // The deferred take is bound to what the click saw. A changed input would
+        // otherwise get the old item's enchantments on a book while the original
+        // stayed intact.
+        if let Some(expected) = expected
+            && !expected.matches(&item, &levels_of(&*host, &input))
+        {
+            return Ok(false);
+        }
         let patch = strip_patch(&item, plan);
         let mut stripped = input;
         stripped.apply_components(&patch).map_err(|_| ())?;
@@ -413,11 +470,18 @@ pub(crate) fn run_charges(charges: &Charges, host: &mut dyn ServerHost) {
             charges.release(take.uuid, take.points);
             continue;
         }
-        let level = host
-            .player(take.uuid)
-            .and_then(|player| player.level(&*host));
-        let applied =
-            level.is_some_and(|level| finish(host, level, take.pos, &take.plan, &take.moved));
+        // The click's own dimension, not wherever the player stands now.
+        let level = host.level(&take.dimension);
+        let applied = level.is_some_and(|level| {
+            finish(
+                host,
+                level,
+                take.pos,
+                &take.plan,
+                &take.moved,
+                Some(&take.input),
+            )
+        });
         if !applied && let Some(player) = host.player(take.uuid) {
             // The table or its output slot is gone: refund, so a paid-for take
             // never vanishes.
@@ -639,6 +703,33 @@ impl MenuPart for MenuRulesPart {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_deferred_take_is_bound_to_the_input_it_saw() {
+        let seen = InputIdentity {
+            item: "minecraft:diamond_sword".to_owned(),
+            levels: vec![("minecraft:sharpness".to_owned(), 5)],
+        };
+        assert!(seen.matches(
+            "minecraft:diamond_sword",
+            &[("minecraft:sharpness".to_owned(), 5)]
+        ));
+        assert!(
+            !seen.matches(
+                "minecraft:iron_sword",
+                &[("minecraft:sharpness".to_owned(), 5)]
+            ),
+            "a different item must not receive the old plan"
+        );
+        assert!(
+            !seen.matches(
+                "minecraft:diamond_sword",
+                &[("minecraft:smite".to_owned(), 1)]
+            ),
+            "different enchantments must not receive the old plan"
+        );
+    }
+
     use super::*;
     use crate::runtime::TABLE_BLOCK;
 
