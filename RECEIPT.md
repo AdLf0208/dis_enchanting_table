@@ -1,11 +1,11 @@
-# Package receipt — disenchanting_table 0.2.2
+# Package receipt — disenchanting_table 0.2.3
 
 | field | value |
 |---|---|
-| version | `0.2.2` |
+| version | `0.2.3` |
 | file | `disenchanting_table.hmod` |
-| bytes | 55,397 |
-| sha256 | `8c19145c6a1e16b9ee7c19222520dae243ea8a584fecbbbc5af26ce9e09e4a41` |
+| bytes | 58,243 |
+| sha256 | `8662dca1ffd9814bcdd06e82b58c283d0cc46f725708ca4eea13cc98e03cdc57` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` |

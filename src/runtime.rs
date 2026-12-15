@@ -39,7 +39,8 @@ pub const DEFAULT_SETTINGS: Settings = Settings {
     experience_cost: 25,
 };
 
-/// The server config this slice bakes in (no config API at the pin: a gap).
+/// The server config's knobs. Only `experience_cost` is carried by a config
+/// file so far (plus its default text); the rest stay at these baked values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
     /// `automatic_disenchanting`: a 10-tick auto mode; not ported (gap).
@@ -54,6 +55,68 @@ pub struct Settings {
     pub uses_points: bool,
     /// `experience_cost`: points or levels, by `uses_points`.
     pub experience_cost: u32,
+}
+
+/// The `experience_cost` a config text carries, over the baked default.
+///
+/// Upstream reads its hand-rolled TOML once at startup
+/// (`DisEnchantingTableServer.createOrLoadConfiguration`): a missing file
+/// copies the bundled asset unparsed, and `experience_cost` is read with no
+/// default (`getLong` + `toIntExact`, so an absent or overflowing value
+/// throws). This port instead keeps the baked default for a missing or
+/// unparsable value and clamps out-of-range values into the Java `int` range
+/// upstream stores, warning either way; unknown keys are ignored, so a full
+/// upstream six-key file loads cleanly until those knobs are carried too.
+#[must_use]
+pub fn parse_experience_cost(text: &str) -> (u32, Vec<String>) {
+    let mut cost = DEFAULT_SETTINGS.experience_cost;
+    let mut warnings = Vec::new();
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            warnings.push(format!("ignored line: {line}"));
+            continue;
+        };
+        if key.trim() != "experience_cost" {
+            continue;
+        }
+        let value = value.trim();
+        match value.parse::<i64>() {
+            Ok(parsed) if parsed < 0 => {
+                cost = 0;
+                warnings.push(format!("experience_cost: clamped from {parsed} to 0"));
+            }
+            Ok(parsed) if parsed > i64::from(i32::MAX) => {
+                cost = u32::try_from(i32::MAX).expect("i32 length fits in u32");
+                warnings.push(format!(
+                    "experience_cost: clamped from {parsed} to {}",
+                    i32::MAX
+                ));
+            }
+            Ok(parsed) => {
+                cost = u32::try_from(parsed).expect("a clamped cost fits in u32");
+            }
+            Err(_) => {
+                warnings.push(format!("experience_cost: not a number: {value}"));
+            }
+        }
+    }
+    (cost, warnings)
+}
+
+/// The config file's default text: the one carried knob, with upstream's
+/// wording. The other upstream knobs are baked defaults in this build, so
+/// they are not written as editable keys yet.
+#[must_use]
+pub fn experience_cost_toml(cost: u32) -> String {
+    format!(
+        "# The amount of XP points removed from the player after disenchanting\n\
+         # (the other upstream knobs are baked defaults in this build)\n\
+         experience_cost = {cost}\n"
+    )
 }
 
 /// Whether `block` is this mod's table (never vanilla's enchanting table).
@@ -343,6 +406,75 @@ mod tests {
     #[test]
     fn the_default_cost_is_twenty_five_points() {
         assert_eq!(charge(DEFAULT_SETTINGS, false), Charge::Points(25));
+    }
+
+    #[test]
+    fn the_configured_cost_is_thirty_points() {
+        let settings = Settings {
+            experience_cost: 30,
+            ..DEFAULT_SETTINGS
+        };
+        assert_eq!(charge(settings, false), Charge::Points(30));
+        let free = Settings {
+            experience_cost: 0,
+            ..DEFAULT_SETTINGS
+        };
+        assert_eq!(charge(free, false), Charge::Nothing);
+    }
+
+    #[test]
+    fn the_config_text_carries_the_default_cost() {
+        let (cost, warnings) = parse_experience_cost(&experience_cost_toml(25));
+        assert_eq!(cost, 25);
+        assert!(
+            warnings.is_empty(),
+            "the written default parses clean: {warnings:?}"
+        );
+        let (cost, _) = parse_experience_cost(&experience_cost_toml(30));
+        assert_eq!(cost, 30);
+    }
+
+    #[test]
+    fn a_config_with_a_cost_parses_it_past_comments_and_other_knobs() {
+        let text = "# Dis-Enchanting Table server config\n\
+                    automatic_disenchanting = false\n\
+                    uses_points = true\n\
+                    experience_cost = 30 # points\n";
+        let (cost, warnings) = parse_experience_cost(text);
+        assert_eq!(cost, 30);
+        assert!(
+            warnings.is_empty(),
+            "other baked knobs are ignored: {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_config_without_a_cost_keeps_the_default() {
+        let (cost, warnings) = parse_experience_cost("uses_points = false\n");
+        assert_eq!(cost, 25);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let (cost, _) = parse_experience_cost("");
+        assert_eq!(cost, 25);
+    }
+
+    #[test]
+    fn a_bad_cost_value_keeps_the_default_with_a_warning() {
+        let (cost, warnings) = parse_experience_cost("experience_cost = soon\n");
+        assert_eq!(cost, 25);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let (cost, warnings) = parse_experience_cost("experience_cost 30\n");
+        assert_eq!(cost, 25);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn an_out_of_range_cost_is_clamped_with_a_warning() {
+        let (cost, warnings) = parse_experience_cost("experience_cost = -5\n");
+        assert_eq!(cost, 0);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let (cost, warnings) = parse_experience_cost("experience_cost = 9999999999\n");
+        assert_eq!(cost, u32::try_from(i32::MAX).expect("i32 length fits"));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
     }
 
     #[test]

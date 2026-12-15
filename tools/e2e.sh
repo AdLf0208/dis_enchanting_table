@@ -22,7 +22,12 @@
 #   4. the output book is taken through the menu;
 #   5. controls: an unenchanted item, an enchanted item with no book, and an
 #      enchanted item with no experience each dis-enchant nothing and lose
-#      nothing; a vanilla enchanting table is untouched.
+#      nothing; a vanilla enchanting table is untouched;
+#   6. the server config: rewriting the written
+#      `disenchanting_table-server.toml` to `experience_cost = 30` reloads
+#      live (readout `cost=30`) and the next dis-enchant charges exactly 30;
+#   7. SELFTEST=1 asserts the charge stayed the default 25 under that config:
+#      that must fail (exit 1), naming the observed charge.
 #
 # Control leg (CONTROL=1, the default): the same registration checks on a
 # launcher build WITHOUT this package — the block id must be unknown, the item
@@ -403,11 +408,39 @@ LINE=$(info "$T4X" "$Y" "$T4Z")
 echo "the dis-enchanting table is unchanged: $LINE"
 [ "$(field input_ench)" = "minecraft:sharpness:3" ] || fail "the vanilla table's click reached the dis-enchanting table: $LINE"
 
+say "config leg: experience_cost = 30 reloads live and charges 30"
+CFG=$(find "$SCRATCH" -name 'disenchanting_table-server.toml' | head -1)
+[ -n "$CFG" ] || fail "the game wrote no disenchanting_table-server.toml under $SCRATCH"
+echo "config file: $CFG"
+grep -q '^experience_cost = 25$' "$CFG" \
+    || fail "the written default config is not cost 25: $(cat "$CFG")"
+sed -i 's/^experience_cost = 25$/experience_cost = 30/' "$CFG"
+grep -q '^experience_cost = 30$' "$CFG" \
+    || fail "could not set experience_cost = 30 in $CFG: $(cat "$CFG")"
+echo "config now: $(grep '^experience_cost' "$CFG")"
+ctl wait 100 >/dev/null
+put_inputs "$T1X" "$Y" "$T1Z" "$SWORD" minecraft:sharpness 3
+LINE=$(info "$T1X" "$Y" "$T1Z")
+echo "readout under the cost-30 config: $LINE"
+[ "$(field cost)" = 30 ] || fail "the reloaded config did not take: $LINE"
+[ "$(field input_ench)" = "minecraft:sharpness:3" ] || fail "the config-leg sword lost its enchantment early: $LINE"
+[ "$(field ready)" = true ] || fail "the config-leg table is not ready: $LINE"
+CFG_BEFORE=$(field xp)
+ctl interact "$T1X" "$Y" "$T1Z" >/dev/null || fail "the cost-30 click failed"
+ctl wait 10 >/dev/null
+LINE=$(info "$T1X" "$Y" "$T1Z")
+echo "readout after the cost-30 click: $LINE"
+[ "$(field output)" = "minecraft:enchanted_book" ] || fail "no enchanted book was produced under cost 30: $LINE"
+[ "$(field output_ench)" = "minecraft:sharpness:3" ] || fail "the cost-30 book does not carry sharpness 3: $LINE"
+CFG_AFTER=$(field xp)
+CFG_OBSERVED=$((CFG_BEFORE - CFG_AFTER))
+echo "config-leg charge: $CFG_OBSERVED (xp $CFG_BEFORE -> $CFG_AFTER)"
+[ "$CFG_OBSERVED" = 30 ] || fail "the cost-30 config charged $CFG_OBSERVED points (xp $CFG_BEFORE -> $CFG_AFTER), expected 30"
+
 if [ "$SELFTEST" = 1 ]; then
-    say "selftest: expect the stripped sword to have kept its enchantment (must fail)"
-    LINE=$(info "$T1X" "$Y" "$T1Z")
-    [ "$(field input_ench)" = "minecraft:sharpness:3" ] || fail "SELFTEST: the sword was stripped, so the check is alive"
-    echo "SELFTEST unexpectedly saw the enchantment kept"
+    say "selftest: expect the default charge 25 under the cost-30 config (must fail)"
+    [ "$CFG_OBSERVED" = 25 ] || fail "SELFTEST: expected charge 25 under the cost-30 config, observed $CFG_OBSERVED (xp $CFG_BEFORE -> $CFG_AFTER)"
+    echo "SELFTEST unexpectedly observed the default 25"
     exit 0
 fi
 

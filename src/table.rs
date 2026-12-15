@@ -19,8 +19,8 @@ use mod_api::{
 
 use crate::runtime::{
     BOOK_SLOT, Charge, DEFAULT_SETTINGS, ENCHANTED_BOOK_ITEM, INPUT_SLOT, OUTPUT_SLOT, Plan,
-    SLOT_COUNT, TABLE_MENU, affordable_with, charge, is_book, plan as plan_take, slot_rule,
-    total_points,
+    SLOT_COUNT, Settings, TABLE_MENU, affordable_with, charge, is_book, plan as plan_take,
+    slot_rule, total_points,
 };
 
 /// The block entity type's path, in this mod's namespace.
@@ -291,6 +291,35 @@ impl Charges {
     }
 }
 
+/// The live `experience_cost`: the server config's one carried knob, read at
+/// load and re-read when the file changes on disk. Everything else in
+/// `Settings` stays at the baked defaults this slice.
+pub(crate) struct LiveCost {
+    points: Mutex<u32>,
+}
+
+impl Default for LiveCost {
+    fn default() -> Self {
+        Self {
+            points: Mutex::new(DEFAULT_SETTINGS.experience_cost),
+        }
+    }
+}
+
+impl LiveCost {
+    pub(crate) fn set(&self, points: u32) {
+        *self.points.lock().unwrap_or_else(PoisonError::into_inner) = points;
+    }
+
+    fn settings(&self) -> Settings {
+        let experience_cost = *self.points.lock().unwrap_or_else(PoisonError::into_inner);
+        Settings {
+            experience_cost,
+            ..DEFAULT_SETTINGS
+        }
+    }
+}
+
 /// A right click on the table with an eligible input, a book and an empty
 /// output slot: upstream's `onTake` in one step — strip or split the input,
 /// spend one book, put the produced enchanted book in the output slot, charge
@@ -299,6 +328,7 @@ impl Charges {
 /// refusal leaves all three slots exactly as they were.
 pub(crate) fn disenchant(
     charges: &Charges,
+    cost: &LiveCost,
     host: &mut dyn ServerHost,
     click: &BlockClick<'_>,
 ) -> Option<InteractionResult> {
@@ -328,10 +358,7 @@ pub(crate) fn disenchant(
     let moved = match &plan {
         Plan::Whole { moved } | Plan::Split { moved, .. } => moved.clone(),
     };
-    let cost = charge(
-        DEFAULT_SETTINGS,
-        player.is_creative(&*host).unwrap_or(false),
-    );
+    let cost = charge(cost.settings(), player.is_creative(&*host).unwrap_or(false));
     let (xp_level, xp_progress) = player.experience(&*host).map_or((0, 0.0), |experience| {
         (experience.level, experience.progress)
     });
@@ -359,7 +386,10 @@ pub(crate) fn disenchant(
                 input: identity,
                 points,
             });
-            let _ = player.action_bar(host, Text::literal("Dis-enchanting costs 25 experience"));
+            let _ = player.action_bar(
+                host,
+                Text::literal(format!("Dis-enchanting costs {points} experience")),
+            );
             Some(InteractionResult::Consume)
         }
         // Levels come off here, where the acting player is reachable.
@@ -503,6 +533,7 @@ pub(crate) fn readout(
     host: &mut dyn ServerHost,
     pos: [i32; 3],
     player: Option<PlayerRef>,
+    cost: &LiveCost,
 ) -> String {
     let level = player
         .and_then(|player| player.level(&*host))
@@ -522,7 +553,7 @@ pub(crate) fn readout(
     else {
         return format!("{block}: not a dis-enchanting table");
     };
-    let cost = match charge(DEFAULT_SETTINGS, false) {
+    let cost = match charge(cost.settings(), false) {
         Charge::Points(points) => u64::from(points),
         Charge::Levels(levels) => u64::from(levels),
         Charge::Nothing => 0,
@@ -615,7 +646,9 @@ pub(crate) fn block_pos(argument: Option<&CommandArgumentValue>) -> Option<[i32;
 // ---------------------------------------------------------------------------
 
 /// The table's declaration parts: the block entity and its screen.
-pub(crate) struct TablePart;
+pub(crate) struct TablePart {
+    pub(crate) cost: Arc<LiveCost>,
+}
 
 #[mod_api::horizon_part]
 impl BlockPart for TablePart {}
@@ -639,7 +672,7 @@ impl BlockEntityPart for TablePart {
 
     /// The cost under the book slot.
     fn screen_draw(&self, _host: &dyn ClientHost, event: &mut ScreenDrawEvent<'_>) {
-        let cost = match charge(DEFAULT_SETTINGS, false) {
+        let cost = match charge(self.cost.settings(), false) {
             Charge::Points(points) => format!("{points} XP"),
             Charge::Levels(levels) => format!("{levels} levels"),
             Charge::Nothing => "free".to_owned(),
@@ -654,6 +687,7 @@ impl BlockEntityPart for TablePart {
 /// The click: a right click with a hand, either empty or full.
 pub(crate) struct ClickPart {
     pub(crate) charges: Arc<Charges>,
+    pub(crate) cost: Arc<LiveCost>,
 }
 
 #[mod_api::horizon_part]
@@ -663,7 +697,7 @@ impl BlockPart for ClickPart {
         host: &mut dyn ServerHost,
         event: &mut UseItemOnEvent<'_>,
     ) -> Option<InteractionResult> {
-        disenchant(&self.charges, host, event.click)
+        disenchant(&self.charges, &self.cost, host, event.click)
     }
 
     /// The same click with an empty hand: the SDK asks `use_without_item` for
@@ -674,7 +708,7 @@ impl BlockPart for ClickPart {
         host: &mut dyn ServerHost,
         event: &mut UseWithoutItemEvent<'_>,
     ) -> Option<InteractionResult> {
-        disenchant(&self.charges, host, event.click)
+        disenchant(&self.charges, &self.cost, host, event.click)
     }
 }
 

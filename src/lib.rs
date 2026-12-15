@@ -17,12 +17,13 @@
 use std::sync::Arc;
 
 use mod_api::{
-    self, Command, CommandSource, Flow, Hooks, RegisterCommandsEvent, Registrar,
-    RegistrationContext, RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase, Text,
+    self, Command, CommandSource, ConfigKind, ConfigLoadingEvent, ConfigReloadingEvent, Flow,
+    Hooks, HostSide, RegisterCommandsEvent, RegisterConfigsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, ServerHost, ServerTickEvent, ServerTickPhase, Text,
 };
 
-use crate::runtime::TABLE_MENU;
-use crate::table::{Charges, ClickPart, MenuRulesPart, TablePart};
+use crate::runtime::{DEFAULT_SETTINGS, TABLE_MENU, experience_cost_toml, parse_experience_cost};
+use crate::table::{Charges, ClickPart, LiveCost, MenuRulesPart, TablePart};
 
 pub mod runtime;
 
@@ -34,12 +35,31 @@ mod table;
 const INFO_USAGE: &str = "disenchanting_table info <pos:block_pos>";
 const INFO_LEVEL: u8 = 2;
 
+/// The mod's id: the config's owner, and the manifest's identity.
+const MOD_ID: &str = "disenchanting_table";
+
 #[derive(Default)]
 struct Mod {
     /// The takes the clicks queued and the points they already promised: the
     /// Parts share it, so it is one state behind an `Arc` (a Part is attached
     /// once and lives for the session).
     charges: Arc<Charges>,
+    /// The live `experience_cost` from the server config file, shared with
+    /// the Parts the same way `charges` is.
+    cost: Arc<LiveCost>,
+}
+
+impl Mod {
+    /// Take a config the game read (or re-read) for this mod. Parse warnings
+    /// are dropped: a native mod may not add a crate, the SDK exports no
+    /// logger, and the file's own comments carry the defaults.
+    fn apply_cost(&self, mod_id: &str, text: &str) {
+        if mod_id != MOD_ID {
+            return;
+        }
+        let (cost, _warnings) = parse_experience_cost(text);
+        self.cost.set(cost);
+    }
 }
 
 #[mod_api::horizon_mod]
@@ -54,16 +74,45 @@ impl Hooks for Mod {
         let block = registrar.block_key(crate::runtime::TABLE_BLOCK);
         registrar.block_container(&block, table::container());
         let kind = table::declare(registrar);
-        if let Err(error) = registrar.block_entity_part(&kind, TablePart) {
+        if let Err(error) = registrar.block_entity_part(
+            &kind,
+            TablePart {
+                cost: Arc::clone(&self.cost),
+            },
+        ) {
             context.refuse(&error.to_string());
         }
         registrar.block_part(
             block,
             ClickPart {
                 charges: Arc::clone(&self.charges),
+                cost: Arc::clone(&self.cost),
             },
         );
         registrar.menu_part(TABLE_MENU, MenuRulesPart);
+    }
+
+    /// Declare `disenchanting_table-server.toml` (a `Server` config: the
+    /// world's `serverconfig/` copy when there is one, else `config/`); the
+    /// game writes the default text there when the file is missing.
+    fn register_configs(&self, _host: HostSide, event: &mut RegisterConfigsEvent<'_>) {
+        let default = experience_cost_toml(DEFAULT_SETTINGS.experience_cost);
+        event
+            .configs
+            .push(mod_api::Config::new(MOD_ID, ConfigKind::Server, &default));
+    }
+
+    /// The config was read: take its `experience_cost`. Every mod hears every
+    /// config, so the id is checked.
+    fn config_loading(&self, _host: HostSide, event: &mut ConfigLoadingEvent<'_>) {
+        self.apply_cost(&event.config.mod_id, &event.config.text);
+    }
+
+    /// The config file changed on disk: re-read it. Upstream reads its file
+    /// once at startup; the game's once-a-second mtime watch makes an edit
+    /// live here instead.
+    fn config_reloading(&self, _host: HostSide, event: &mut ConfigReloadingEvent<'_>) {
+        self.apply_cost(&event.config.mod_id, &event.config.text);
     }
 
     /// The end of a running tick: run the experience charges the clicks queued.
@@ -105,7 +154,7 @@ impl Hooks for Mod {
             CommandSource::Player { player, .. } => Some(*player),
             _ => None,
         };
-        let line = table::readout(host, pos, player);
+        let line = table::readout(host, pos, player, &self.cost);
         let _ = host.commands().feedback(Text::literal(line));
         Flow::Cancel
     }

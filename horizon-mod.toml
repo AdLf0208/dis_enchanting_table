@@ -1,6 +1,6 @@
 id = "disenchanting_table"
 name = "Dis-Enchanting Table"
-version = "0.2.2"
+version = "0.2.3"
 description = """A port of Dis-Enchanting Table 5.0.2 for Horizon, slice 1: the Dis-Enchanting Table. One
 block with a three-slot container (input, book, output) and a menu: a right click with an eligible
 input, a book and an empty output slot strips the input's enchantments onto a fresh enchanted book

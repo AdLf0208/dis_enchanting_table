@@ -13,7 +13,7 @@ repo has **no 1.21.1 branch or tag**, see `FINDINGS.md`); the Rust is a
 clean-room rewrite and the jar was not decompiled. Local-only until publishing
 is approved (ARCHITECTURE.md §8).
 
-> **Current state: version 0.2.2, one flat SDK `.hmod`** (mod API 0.2) — re-cut at Horizon
+> **Current state: version 0.2.3, one flat SDK `.hmod`** (mod API 0.2) — re-cut at Horizon
 > `7ec3f5b46c2cd06bff377e8080bffef3e7edff19` on 2026-12-15 (see
 > [`## Recut to 7ec3f5b (0.2.2)`](#recut-to-7ec3f5b-022-2026-12-15) at the end of this file);
 > the 0.2.0 migration below (2026-11-18) is the format history.
@@ -557,7 +557,7 @@ performs the machine's work), not a plain data block and not a deep
 entity/renderer port. Licence **Unlicense → rank 0**; publishable with the
 maintainer's approval, local-only until then.
 
-Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review
+Skills: superpowers/using-superpowers,writing-plans,test-driven-development,systematic-debugging,verification-before-completion; BeautifulRust/rust-best-practices,rust-review,rust-port
 
 ## Review repairs (PR #545)
 
@@ -697,3 +697,112 @@ the mod's server config, reload/restart, assert the readout prints `cost=30` and
 sword dis-enchant charges exactly 30 (135 to 105 points, parsed from the readout line); control
 with the default config charges exactly 25; `SELFTEST=1` expects the default 25 under the cost-30
 config and must FAIL EXIT:1.
+
+## Server config: experience_cost (0.2.3, 2026-12-15)
+
+**Changelog 0.2.3:** The server config file is carried for `experience_cost`:
+`disenchanting_table-server.toml` is registered as a Server config, edited
+values reload live, and the readout, screen cost and charges all use the
+configured cost (default 25). The other upstream knobs stay baked.
+
+### Gate (logged before any code)
+
+Evidence: `ports/_shared/evidence/disenchanting_table/serverconfig/gate.log`
+(upstream clone at `22b228f`, deleted after the cites were recorded).
+
+- Upstream semantics: `DisEnchantingTableServer.java:10-17` static defaults
+  (six knobs, `experience_cost = 25`); `:21-30` file is
+  `config/disenchanting_table-server.toml`; `:32-53` a missing file copies the
+  bundled asset unparsed; `:54-63` an existing file parses all six keys,
+  `experience_cost` at `:62` with **no default** (`getLong` + `toIntExact`, so
+  an absent or overflowing value throws). Read once at startup
+  (`DisEnchantingTable.java:12`; Fabric re-reads on `SERVER_STARTING`).
+  Strategy readers are plain static-field reads
+  (`DisEnchantingStrategy.java:31,35,47`).
+- Pin surfaces @7ec3f5b, all present: `register_configs` collect hook pushes
+  `Config::new(id, ConfigKind::Server, default)` whose file defaults to
+  `disenchanting_table-server.toml` (world `serverconfig/` copy when present,
+  else `config/`); `config_loading` hands the text over;
+  `config_reloading` fires when the game sees the file change (mtime poll,
+  once a second on the server tick). Proven shape: `crashutilities`.
+- **Verdict: expressible.** Automatic mode was gated separately and **deferred**
+  (below).
+
+### What shipped (minimal subset: `experience_cost` only)
+
+- `runtime::parse_experience_cost` (pure, TDD red first) + `experience_cost_toml`
+  renderer; `table::LiveCost` cell threaded through the click, the readout and
+  the screen cost; `register_configs`/`config_loading`/`config_reloading` in
+  `lib.rs`. The action-bar text now names the live cost instead of a literal 25.
+- Recorded deviations: (1) **live reload** — upstream reads the file once at
+  startup; Horizon's mtime watch applies edits without a restart (the brief's
+  required behaviour, strictly stronger). (2) **Parser defaults/clamps** —
+  missing or unparsable `experience_cost` keeps the baked 25 with a warning,
+  negative clamps to 0, over-`i32::MAX` clamps with a warning (upstream throws;
+  upstream-defects rule, minimal fix). Unknown keys are ignored, so a full
+  upstream six-key file loads cleanly. (3) **Subset file** — the written
+  default carries only `experience_cost`; the other five knobs are not written
+  as editable keys until they are carried.
+- Gap 1 narrows accordingly: `experience_cost` is carried; `resets_repair_cost`,
+  `requires_experience`, `uses_points` stay baked (their code paths already
+  honour a `Settings` value, so carrying them is a parser increment).
+
+### Upstream defects fixed
+
+- The no-default `experience_cost` read (`DisEnchantingTableServer.java:62`):
+  an absent key or an out-of-range value crashes config load upstream. The
+  port keeps the baked default / clamps, as above; a user who removes the key
+  gets 25-point dis-enchanting, not a dead mod init.
+
+### Automatic mode: deferred (gate decision)
+
+Not contiguous same-surface scope: upstream's auto mode is a block-entity tick
+(`DisEnchantingTableBlockEntity.java:117-141`: nearest player within 16 blocks
+with enough XP, per-BE `progress` saved in NBT, `AutomaticDisEnchantingProcess`
+charging that player) plus a menu variant swap (`:90`) and inverted
+`canPlaceItem` gating (`:72`). That needs BE-tick wiring, per-position progress
+state, a nearest-player surface audit and its own fail-capable leg — the next
+slice, now that the config parse and cost cell it needs exist.
+
+### Coverage (new rows; all previous rows re-proven same run)
+
+| family | verdict |
+|---|---|
+| default config file written (`experience_cost = 25` in `config/disenchanting_table-server.toml`) | tested (harness asserts the written file before editing) |
+| reload: edit to 30 → readout `cost=30` | tested (readout under the cost-30 config, quoted in log) |
+| charge 30: xp 135 → 105, output enchanted_book sharpness:3 | tested (config-leg charge exactly 30) |
+| default control charge 25 (xp 135 → 110) | tested (earlier legs, same run) |
+| SELFTEST=1 expects 25 under cost-30 | tested (FAIL EXIT:1, "expected charge 25 …, observed 30 (xp 135 -> 105)") |
+| empty/unenchanted/no-book/0xp controls + vanilla station | tested (same run, before the config leg) |
+| other five knobs, automatic mode, sound/particles, GUI texture, hopper `mayPlace` | not ported (gaps; see Next slice) |
+
+### Ladder
+
+Forwarded first per step (Tier R; local queue saturated): unit **32 passed**
+(26 baseline intact incl. the cost-25 pin + 6 new pure config tests; RED was
+E0425 on the missing parser), clippy 0 warnings, fmt clean, build ×2
+byte-identical, check + fits full-hash green. Launcher: forwarded attempt
+logged exit 127, then pin-built override scoped-local
+(`native-7ec3f5b-818edbec88d4`, mods=[disenchanting_table 0.2.3], left_out=[]).
+PASS leg PASS + `E2E EXIT:0`; SELFTEST FAIL + `E2E EXIT:1`
+(`evidence/disenchanting_table/serverconfig/e2e-*.log`).
+
+Package 0.2.3: **58,243 B**, SHA-256
+`8662dca1ffd9814bcdd06e82b58c283d0cc46f725708ca4eea13cc98e03cdc57`.
+
+### Next slice
+
+**Automatic mode (gap 2), on the config surface that now exists.** Carry
+`automatic_disenchanting` + `automatic_disenchanting_ticks` through the same
+parser/cell, wire the block-entity tick: nearest player within 16 blocks with
+enough XP charges the table automatically after the configured ticks with no
+click. Assertion: with automatic on (ticks 10), an eligible sword+book placed
+in the slots dis-enchants itself within 40 ticks — output
+`minecraft:enchanted_book` with `sharpness:3`, nearest player's xp drops
+exactly the configured cost, no `ctl interact` sent; differential: manual mode
+(default) produces nothing without a click over the same window;
+`SELFTEST=1` expects the output slot to stay empty and must FAIL EXIT:1 naming
+the produced book. First audit the nearest-player surface and per-position
+progress state (upstream saves `Progress` in BE NBT; this port's BE saves
+nothing, so an in-memory map keyed by position is the recorded deviation
+candidate).
