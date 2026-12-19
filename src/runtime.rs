@@ -69,7 +69,18 @@ pub struct Settings {
 /// upstream six-key file loads cleanly until those knobs are carried too.
 #[must_use]
 pub fn parse_experience_cost(text: &str) -> (u32, Vec<String>) {
-    let mut cost = DEFAULT_SETTINGS.experience_cost;
+    let (settings, warnings) = parse_settings(text);
+    (settings.experience_cost, warnings)
+}
+
+/// The settings a config text carries, over the baked defaults: the knobs
+/// this build enforces (`experience_cost`, `automatic_disenchanting`,
+/// `automatic_disenchanting_ticks`). Unknown keys are ignored; a bad value
+/// keeps the baked default (or clamps into the Java `int` range upstream
+/// stores) with a warning either way.
+#[must_use]
+pub fn parse_settings(text: &str) -> (Settings, Vec<String>) {
+    let mut settings = DEFAULT_SETTINGS;
     let mut warnings = Vec::new();
     for raw in text.lines() {
         let line = raw.split('#').next().unwrap_or("").trim();
@@ -80,49 +91,216 @@ pub fn parse_experience_cost(text: &str) -> (u32, Vec<String>) {
             warnings.push(format!("ignored line: {line}"));
             continue;
         };
-        if key.trim() != "experience_cost" {
-            continue;
-        }
+        let key = key.trim();
         let value = value.trim();
-        match value.parse::<i64>() {
-            Ok(parsed) if parsed < 0 => {
-                cost = 0;
-                warnings.push(format!("experience_cost: clamped from {parsed} to 0"));
+        match key {
+            "experience_cost" => {
+                settings.experience_cost = parse_clamped_u32(value, key, &mut warnings);
             }
-            Ok(parsed) if parsed > i64::from(i32::MAX) => {
-                cost = u32::try_from(i32::MAX).expect("i32 length fits in u32");
-                warnings.push(format!(
-                    "experience_cost: clamped from {parsed} to {}",
-                    i32::MAX
-                ));
+            "automatic_disenchanting_ticks" => {
+                settings.automatic_disenchanting_ticks =
+                    parse_clamped_u32(value, key, &mut warnings);
             }
-            Ok(parsed) => {
-                cost = u32::try_from(parsed).expect("a clamped cost fits in u32");
-            }
-            Err(_) => {
-                warnings.push(format!("experience_cost: not a number: {value}"));
-            }
+            "automatic_disenchanting" => match value {
+                "true" => settings.automatic_disenchanting = true,
+                "false" => settings.automatic_disenchanting = false,
+                _ => warnings.push(format!("{key}: not a boolean: {value}")),
+            },
+            "resets_repair_cost" => match value {
+                "true" => settings.resets_repair_cost = true,
+                "false" => settings.resets_repair_cost = false,
+                _ => warnings.push(format!("{key}: not a boolean: {value}")),
+            },
+            "requires_experience" => match value {
+                "true" => settings.requires_experience = true,
+                "false" => settings.requires_experience = false,
+                _ => warnings.push(format!("{key}: not a boolean: {value}")),
+            },
+            "uses_points" => match value {
+                "true" => settings.uses_points = true,
+                "false" => settings.uses_points = false,
+                _ => warnings.push(format!("{key}: not a boolean: {value}")),
+            },
+            _ => {}
         }
     }
-    (cost, warnings)
+    (settings, warnings)
 }
 
-/// The config file's default text: the one carried knob, with upstream's
-/// wording. The other upstream knobs are baked defaults in this build, so
-/// they are not written as editable keys yet.
+/// One integer knob: an unparsable value keeps the baked default for its key,
+/// an out-of-range one clamps into `0..=i32::MAX`; both warn.
+fn parse_clamped_u32(value: &str, key: &str, warnings: &mut Vec<String>) -> u32 {
+    let fallback = match key {
+        "automatic_disenchanting_ticks" => DEFAULT_SETTINGS.automatic_disenchanting_ticks,
+        _ => DEFAULT_SETTINGS.experience_cost,
+    };
+    match value.parse::<i64>() {
+        Ok(parsed) if parsed < 0 => {
+            warnings.push(format!("{key}: clamped from {parsed} to 0"));
+            0
+        }
+        Ok(parsed) if parsed > i64::from(i32::MAX) => {
+            warnings.push(format!(
+                "{key}: clamped from {parsed} to {i32_MAX}",
+                i32_MAX = i32::MAX
+            ));
+            u32::try_from(i32::MAX).expect("i32 length fits in u32")
+        }
+        Ok(parsed) => u32::try_from(parsed).expect("a clamped value fits in u32"),
+        Err(_) => {
+            warnings.push(format!("{key}: not a number: {value}"));
+            fallback
+        }
+    }
+}
+
+/// The config file's default text: every carried knob, with upstream's
+/// wording (the full six-key upstream inventory).
 #[must_use]
 pub fn experience_cost_toml(cost: u32) -> String {
+    settings_toml(&Settings {
+        experience_cost: cost,
+        ..DEFAULT_SETTINGS
+    })
+}
+
+/// The config file's text for a settings value.
+#[must_use]
+pub fn settings_toml(settings: &Settings) -> String {
     format!(
-        "# The amount of XP points removed from the player after disenchanting\n\
-         # (the other upstream knobs are baked defaults in this build)\n\
-         experience_cost = {cost}\n"
+        "# Disenchanting will occur automatically, taking XP from the nearest player\n\
+         automatic_disenchanting = {}\n\
+         \n\
+         # How long (in ticks) until automatic disenchanting occurs\n\
+         automatic_disenchanting_ticks = {}\n\
+         \n\
+         # Disenchanting an item will also reset its repair cost at anvils\n\
+         resets_repair_cost = {}\n\
+         \n\
+         # If 'false', disenchanting will not remove experience from players\n\
+         requires_experience = {}\n\
+         \n\
+         # If 'false', disenchanting will remove XP levels instead of points\n\
+         uses_points = {}\n\
+         \n\
+         # The amount of XP points or levels removed from the player after disenchanting\n\
+         experience_cost = {}\n",
+        settings.automatic_disenchanting,
+        settings.automatic_disenchanting_ticks,
+        settings.resets_repair_cost,
+        settings.requires_experience,
+        settings.uses_points,
+        settings.experience_cost,
     )
+}
+
+/// How far (in blocks) the nearest player may be for an automatic take:
+/// upstream's `getNearestPlayer(x, y, z, 16.0, false)`.
+pub const AUTOMATIC_RANGE: f64 = 16.0;
+
+/// The menu data slots: `[progress, mode]` — the automatic count and
+/// whether automatic mode is on (1) or manual (0). Upstream syncs the
+/// same pair as its one `ContainerData` slot plus the mode itself; here
+/// both ride the block entity's data slots so the client screen can draw
+/// them without settings propagation of its own.
+#[must_use]
+pub fn menu_data(settings: &Settings, progress: u32) -> [i32; 2] {
+    let progress = i32::try_from(progress).unwrap_or(i32::MAX);
+    [progress, i32::from(settings.automatic_disenchanting)]
+}
+
+/// The mode label the screen draws.
+#[must_use]
+pub fn mode_label(automatic: bool) -> &'static str {
+    if automatic { "AUTOMATIC" } else { "MANUAL" }
+}
+
+/// The level event a successful take plays: upstream registers no sound
+/// event, it calls `level.levelEvent(1503, pos, 0)` from both the manual
+/// take (`DisEnchantingMenu.onTake`) and the automatic fire (the block
+/// entity tick). Vanilla maps 1503 to the end-portal-frame fill sound.
+pub const LEVEL_EVENT_DISENCHANT: i32 = 1503;
+
+/// One portal particle of the block's ambient animate tick, upstream's
+/// `DisEnchantingTableBlock.animateTick` arithmetic: `x_mod`/`z_mod` are
+/// the drawn signs (-1 or 1), `fx`/`fz` the outward speed draws and
+/// `fy_pos`/`fy_vel` the separate height and rise draws. Returns the
+/// spawn position and velocity.
+#[must_use]
+pub fn portal_particle(
+    pos: [i32; 3],
+    x_mod: i32,
+    z_mod: i32,
+    fx: f32,
+    fy_pos: f32,
+    fy_vel: f32,
+    fz: f32,
+) -> ([f64; 3], [f64; 3]) {
+    let at = [
+        f64::from(pos[0]) + 0.5 + 0.25 * f64::from(x_mod),
+        f64::from(pos[1]) + f64::from(fy_pos),
+        f64::from(pos[2]) + 0.5 + 0.25 * f64::from(z_mod),
+    ];
+    let velocity = [
+        f64::from(fx) * f64::from(x_mod),
+        (f64::from(fy_vel) - 0.5) * 0.125,
+        f64::from(fz) * f64::from(z_mod),
+    ];
+    (at, velocity)
+}
+
+/// Whether a player's feet sit within `AUTOMATIC_RANGE` of the block at
+/// `pos` (upstream measures from the player's position to the block
+/// coordinates), squared-distance compared so the boundary is exact.
+#[must_use]
+pub fn within_automatic_range(feet: [f64; 3], pos: [i32; 3]) -> bool {
+    let dx = feet[0] - f64::from(pos[0]);
+    let dy = feet[1] - f64::from(pos[1]);
+    let dz = feet[2] - f64::from(pos[2]);
+    dx * dx + dy * dy + dz * dz <= AUTOMATIC_RANGE * AUTOMATIC_RANGE
+}
+
+/// One automatic-mode tick of progress, upstream's check-then-increment:
+/// ineligible resets to 0; eligible at or past `ticks` fires (and restarts
+/// from 1, upstream's increment after firing); otherwise counts up.
+/// Returns `(next_progress, fired)`.
+#[must_use]
+pub fn automatic_advance(progress: u32, eligible: bool, ticks: u32) -> (u32, bool) {
+    if !eligible {
+        (0, false)
+    } else if progress >= ticks {
+        (1, true)
+    } else {
+        (progress + 1, false)
+    }
 }
 
 /// Whether `block` is this mod's table (never vanilla's enchanting table).
 #[must_use]
 pub fn is_table(block: &str) -> bool {
     block == TABLE_BLOCK
+}
+
+/// Whether a hopper's take from a block is refused: upstream's
+/// `DisEnchantingTableMenu.canTakeItemThroughFace` answers false in manual
+/// mode, so automation cannot take from the table until automatic is on.
+/// `source_block` is the block the move takes from; the hook names
+/// containers, not slots, so the refusal covers the table's whole outgoing
+/// move.
+#[must_use]
+pub fn hopper_take_refused(source_block: &str, automatic: bool) -> bool {
+    is_table(source_block) && !automatic
+}
+
+/// Whether a hopper's push into a block is refused: upstream's automation
+/// handler answers `canPlaceItem` false in manual mode, so nothing enters the
+/// table until automatic is on. `destination_block` is the block the move goes
+/// into; like the take gate this names containers, not slots, so it covers the
+/// table's whole incoming move. In automatic mode the per-slot rules still
+/// apply ([`admits`]).
+#[must_use]
+pub fn hopper_push_refused(destination_block: &str, automatic: bool) -> bool {
+    is_table(destination_block) && !automatic
 }
 
 /// Whether `item` is the extra slot's book (`Items.BOOK`, not a writable one).
@@ -137,16 +315,42 @@ pub fn is_enchanted_book(item: &str) -> bool {
     item == ENCHANTED_BOOK_ITEM
 }
 
+/// Whether `slot` admits a stack with these facts, for every insertion face
+/// (the menu's `mayPlace` and the container's `canPlaceItem`, which the
+/// hopper path asks): the input takes a disenchantable stack, the extra slot
+/// only a book, the output nothing. `None` for a slot that is not ours.
+#[must_use]
+pub fn admits(
+    slot: usize,
+    is_book: bool,
+    is_enchanted_book: bool,
+    enchantments: usize,
+) -> Option<bool> {
+    match slot {
+        INPUT_SLOT => Some(can_disenchant_facts(is_enchanted_book, enchantments)),
+        BOOK_SLOT => Some(is_book),
+        OUTPUT_SLOT => Some(false),
+        _ => None,
+    }
+}
+
+/// The eligibility rule over the facts the hopper path can know without a
+/// host: whether the stack is an enchanted book and how many enchantments it
+/// carries.
+fn can_disenchant_facts(is_enchanted_book: bool, enchantments: usize) -> bool {
+    if enchantments == 0 {
+        return false;
+    }
+    // A one-enchantment book would leave nothing behind, so it is refused.
+    !is_enchanted_book || enchantments >= 2
+}
+
 /// `DisEnchantingHelper.canDisenchant`: `enchantments` are the stack's
 /// crafting enchantments (`ItemStack.crafting_enchantments`: the stored ones
 /// for an enchanted book, the applied ones otherwise).
 #[must_use]
 pub fn can_disenchant(item: &str, enchantments: &[(&str, u32)]) -> bool {
-    if enchantments.is_empty() {
-        return false;
-    }
-    // A one-enchantment book would leave nothing behind, so it is refused.
-    !is_enchanted_book(item) || enchantments.len() >= 2
+    can_disenchant_facts(is_enchanted_book(item), enchantments.len())
 }
 
 /// What a dis-enchant would produce and what would stay behind.
@@ -301,11 +505,13 @@ pub fn slot_rule(
     if menu != TABLE_MENU {
         return;
     }
-    match slot {
-        INPUT_SLOT => *may_place = can_disenchant(item, enchantments),
-        BOOK_SLOT => *may_place = is_book(item),
-        OUTPUT_SLOT => *may_place = false,
-        _ => {}
+    if let Some(admitted) = admits(
+        slot,
+        is_book(item),
+        is_enchanted_book(item),
+        enchantments.len(),
+    ) {
+        *may_place = admitted;
     }
 }
 
@@ -332,6 +538,21 @@ mod tests {
             ENCHANTED_BOOK_ITEM,
             &[(SHARPNESS, 3), (UNBREAKING, 2)]
         ));
+    }
+
+    #[test]
+    fn a_slot_admits_by_the_same_rule_on_every_insert_face() {
+        // The menu's `mayPlace` and the container's `canPlaceItem` (the
+        // hopper path) share one rule: the input takes a disenchantable
+        // stack, the book slot exactly a book, the output nothing.
+        assert_eq!(admits(INPUT_SLOT, false, false, 0), Some(false));
+        assert_eq!(admits(INPUT_SLOT, false, false, 1), Some(true));
+        assert_eq!(admits(INPUT_SLOT, true, true, 1), Some(false));
+        assert_eq!(admits(INPUT_SLOT, true, true, 2), Some(true));
+        assert_eq!(admits(BOOK_SLOT, true, false, 0), Some(true));
+        assert_eq!(admits(BOOK_SLOT, false, true, 3), Some(false));
+        assert_eq!(admits(OUTPUT_SLOT, false, false, 3), Some(false));
+        assert_eq!(admits(7, false, false, 3), None);
     }
 
     #[test]
@@ -475,6 +696,165 @@ mod tests {
         let (cost, warnings) = parse_experience_cost("experience_cost = 9999999999\n");
         assert_eq!(cost, u32::try_from(i32::MAX).expect("i32 length fits"));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn automatic_mode_parses_from_the_config_text() {
+        let (settings, warnings) = parse_settings(
+            "automatic_disenchanting = true\n\
+             automatic_disenchanting_ticks = 10\n\
+             experience_cost = 30\n",
+        );
+        assert!(settings.automatic_disenchanting);
+        assert_eq!(settings.automatic_disenchanting_ticks, 10);
+        assert_eq!(settings.experience_cost, 30);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (settings, warnings) = parse_settings("");
+        assert_eq!(settings, DEFAULT_SETTINGS);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let (settings, warnings) = parse_settings(&settings_toml(&DEFAULT_SETTINGS));
+        assert_eq!(settings, DEFAULT_SETTINGS);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn the_remaining_knobs_parse_from_the_config_text() {
+        let (settings, warnings) = parse_settings(
+            "resets_repair_cost = false\n\
+             requires_experience = false\n\
+             uses_points = false\n",
+        );
+        assert!(!settings.resets_repair_cost);
+        assert!(!settings.requires_experience);
+        assert!(!settings.uses_points);
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // Absent knobs keep the baked defaults.
+        let (settings, warnings) = parse_settings("experience_cost = 30\n");
+        assert_eq!(
+            settings,
+            Settings {
+                experience_cost: 30,
+                ..DEFAULT_SETTINGS
+            }
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // Bad values keep the baked defaults, one warning each.
+        let (settings, warnings) = parse_settings(
+            "uses_points = maybe\n\
+             requires_experience = perhaps\n\
+             resets_repair_cost = soon\n",
+        );
+        assert!(settings.uses_points);
+        assert!(settings.requires_experience);
+        assert!(settings.resets_repair_cost);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+
+        // The parsed knobs drive the charge model.
+        let (settings, _) = parse_settings("uses_points = false\nexperience_cost = 2\n");
+        assert_eq!(charge(settings, false), Charge::Levels(2));
+        let (settings, _) = parse_settings("requires_experience = false\n");
+        assert_eq!(charge(settings, false), Charge::Nothing);
+
+        // The written default carries every knob and round-trips clean.
+        let text = settings_toml(&DEFAULT_SETTINGS);
+        for key in [
+            "automatic_disenchanting = false",
+            "automatic_disenchanting_ticks = 10",
+            "resets_repair_cost = true",
+            "requires_experience = true",
+            "uses_points = true",
+            "experience_cost = 25",
+        ] {
+            assert!(text.contains(key), "written default lacks {key}: {text}");
+        }
+        let (settings, warnings) = parse_settings(&text);
+        assert_eq!(settings, DEFAULT_SETTINGS);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_bad_automatic_value_keeps_the_default_with_a_warning() {
+        let (settings, warnings) = parse_settings("automatic_disenchanting = maybe\n");
+        assert!(!settings.automatic_disenchanting);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        let (settings, warnings) = parse_settings("automatic_disenchanting_ticks = -3\n");
+        assert_eq!(settings.automatic_disenchanting_ticks, 0);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        let (settings, warnings) = parse_settings("automatic_disenchanting_ticks = soon\n");
+        assert_eq!(settings.automatic_disenchanting_ticks, 10);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+
+        let (settings, warnings) = parse_settings("automatic_disenchanting_ticks = 9999999999\n");
+        assert_eq!(
+            settings.automatic_disenchanting_ticks,
+            u32::try_from(i32::MAX).expect("i32 length fits")
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn automatic_advance_mirrors_upstreams_check_then_increment() {
+        // Eligible ticks count up; the tick that sees progress == ticks fires
+        // (upstream checks before incrementing, so ticks=10 fires on the
+        // 11th eligible tick) and restarts from 1.
+        assert_eq!(automatic_advance(0, true, 10), (1, false));
+        assert_eq!(automatic_advance(9, true, 10), (10, false));
+        assert_eq!(automatic_advance(10, true, 10), (1, true));
+        // Ineligible resets, and a zero tick count fires at once.
+        assert_eq!(automatic_advance(7, false, 10), (0, false));
+        assert_eq!(automatic_advance(0, true, 0), (1, true));
+    }
+
+    #[test]
+    fn the_disenchant_sound_is_level_event_1503() {
+        // Upstream plays no registered sound: onTake and the automatic fire
+        // both call level.levelEvent(1503, pos, 0).
+        assert_eq!(LEVEL_EVENT_DISENCHANT, 1503);
+    }
+
+    #[test]
+    fn a_portal_particle_mirrors_upstreams_animate_tick_math() {
+        // xMod/zMod in {-1, 1}; pos offsets 0.5 +/- 0.25 across, one random
+        // height inside the block; velocities signed outward, y centred.
+        // Upstream draws the height and the y velocity separately.
+        let (at, velocity) = portal_particle([10, 102, 20], 1, -1, 0.5, 0.25, 0.75, 0.25);
+        assert_eq!(at, [10.75, 102.25, 20.25]);
+        assert_eq!(velocity, [0.5, 0.03125, -0.25]);
+        let (at, velocity) = portal_particle([10, 102, 20], -1, 1, 0.0, 1.0, 0.0, 0.0);
+        assert_eq!(at, [10.25, 103.0, 20.75]);
+        assert_eq!(velocity, [0.0, -0.0625, 0.0]);
+    }
+
+    #[test]
+    fn menu_data_carries_progress_and_mode() {
+        let automatic = Settings {
+            automatic_disenchanting: true,
+            ..DEFAULT_SETTINGS
+        };
+        assert_eq!(menu_data(&automatic, 7), [7, 1]);
+        assert_eq!(menu_data(&DEFAULT_SETTINGS, 7), [7, 0]);
+        assert_eq!(menu_data(&automatic, 0), [0, 1]);
+        assert_eq!(
+            menu_data(&automatic, u32::MAX),
+            [i32::MAX, 1],
+            "progress clamps into the data slot's i32"
+        );
+        assert_eq!(mode_label(true), "AUTOMATIC");
+        assert_eq!(mode_label(false), "MANUAL");
+    }
+
+    #[test]
+    fn automatic_range_is_sixteen_blocks_from_the_block_corner() {
+        assert!(within_automatic_range([0.5, 102.0, 0.5], [0, 102, 0]));
+        assert!(within_automatic_range([16.0, 102.0, 0.0], [0, 102, 0]));
+        assert!(!within_automatic_range([16.1, 102.0, 0.0], [0, 102, 0]));
+        assert!(!within_automatic_range([0.0, 119.0, 0.0], [0, 102, 0]));
     }
 
     #[test]
@@ -624,5 +1004,37 @@ mod tests {
         assert!(is_table(TABLE_BLOCK));
         assert!(!is_table("minecraft:enchanting_table"));
         assert!(!is_table("disenchanting_table:something_else"));
+    }
+
+    #[test]
+    fn a_hopper_pushes_into_the_table_only_in_automatic_mode() {
+        assert!(
+            hopper_push_refused(TABLE_BLOCK, false),
+            "manual mode must refuse the hopper's push"
+        );
+        assert!(
+            !hopper_push_refused(TABLE_BLOCK, true),
+            "automatic mode must allow it"
+        );
+        assert!(
+            !hopper_push_refused("minecraft:chest", false),
+            "another block's hopper move must be left alone"
+        );
+    }
+
+    #[test]
+    fn a_hopper_takes_from_the_table_only_in_automatic_mode() {
+        assert!(
+            hopper_take_refused(TABLE_BLOCK, false),
+            "manual mode must refuse the hopper's take"
+        );
+        assert!(
+            !hopper_take_refused(TABLE_BLOCK, true),
+            "automatic mode must allow it"
+        );
+        assert!(
+            !hopper_take_refused("minecraft:chest", false),
+            "another block's hopper move must be left alone"
+        );
     }
 }
